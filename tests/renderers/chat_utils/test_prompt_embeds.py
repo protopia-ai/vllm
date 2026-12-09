@@ -8,7 +8,7 @@ from __future__ import annotations
 import inspect
 import io
 from types import SimpleNamespace
-from typing import Final
+from typing import Final, cast
 from unittest import mock
 
 import pybase64 as base64
@@ -16,7 +16,9 @@ import pytest
 import regex as re
 import torch
 from transformers import AutoTokenizer
+from transformers.utils.chat_template_utils import _compile_jinja_template
 
+from vllm.config import ModelConfig
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.exceptions import VLLMValidationError
 from vllm.inputs import EmbedsPrompt
@@ -94,6 +96,93 @@ def _encode_tensor(t: torch.Tensor) -> str:
     buf = io.BytesIO()
     torch.save(t, buf)
     return base64.b64encode(buf.getvalue()).decode("utf-8")
+
+
+@pytest.fixture(scope="module")
+def argument_embeds_config() -> ModelConfig:
+    return ModelConfig(
+        model="Qwen/Qwen3-0.6B", dtype="float32", enable_prompt_embeds=True
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+async def test_argument_embeds_follow_template_order(
+    argument_embeds_config: ModelConfig, is_async: bool
+) -> None:
+    hidden_size = argument_embeds_config.get_hidden_size()
+    content = torch.full((1, hidden_size), 1.0)
+    first = torch.full((2, hidden_size), 2.0)
+    second = torch.full((3, hidden_size), 3.0)
+    arguments = {
+        "text": '{"b":"","a":"","plain":true}',
+        "prompt_embeds": {"b": _encode_tensor(second), "a": _encode_tensor(first)},
+    }
+    request = ChatCompletionRequest(
+        messages=[
+            {
+                "role": "assistant",
+                "content": [{"type": "prompt_embeds", "data": _encode_tensor(content)}],
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "example", "arguments": arguments},
+                    },
+                    {
+                        "id": "call_2",
+                        "type": "function",
+                        "function": {
+                            "name": "example",
+                            "arguments": '{"text": "plain", "prompt_embeds": false}',
+                        },
+                    },
+                ],
+            }
+        ],
+        kv_transfer_params={"prompt_token_ids": [1, 2, 3]},
+    )
+    assert request.kv_transfer_params is not None
+    assert "prompt_token_ids" not in request.kv_transfer_params
+    parse = parse_chat_messages_async if is_async else parse_chat_messages
+    conversation, mm_data, _ = await _maybe_await(
+        parse,
+        request.messages,
+        argument_embeds_config,
+        "string",
+        allow_tool_call_argument_embeds=True,
+    )
+    message = request.messages[0]
+    assert isinstance(message, dict)
+    calls = message.get("tool_calls")
+    assert isinstance(calls, list)
+    call = calls[0]
+    assert call["type"] == "function"
+    assert call["function"]["arguments"] == arguments
+    assert mm_data is not None
+    template = _compile_jinja_template(
+        "{{ messages[0].tool_calls[0].function.arguments | tojson(sort_keys=True) }}"
+        "{{ messages[0].tool_calls[1].function.arguments | tojson(sort_keys=True) }}"
+        "{{ messages[0].content }}"
+    )
+    rendered = template.render(messages=conversation)
+    source_tensors = cast(list[torch.Tensor], mm_data["prompt_embeds"])
+    tensors, normalized = _filter_prompt_embeds_by_template(
+        conversation, source_tensors, rendered
+    )
+    torch.testing.assert_close(torch.cat(tensors), torch.cat([first, second, content]))
+    assert template.render(messages=normalized) == (
+        '{"a": "<prompt_embeds>", "b": "<prompt_embeds>", "plain": true}'
+        '{"prompt_embeds": false, "text": "plain"}<prompt_embeds>'
+    )
+
+    content_marker = cast(str, conversation[0]["content"])
+    repeated = rendered.removesuffix(content_marker) + rendered
+    for output, occurrences in [(content_marker, 0), (repeated, 2)]:
+        with pytest.raises(
+            VLLMValidationError, match=f"found {occurrences} occurrences"
+        ):
+            _filter_prompt_embeds_by_template(conversation, source_tensors, output)
 
 
 _MOCK_HIDDEN_SIZE: Final[int] = 8

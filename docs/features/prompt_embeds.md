@@ -87,6 +87,35 @@ Assistant messages can also pass a single `prompt_embeds` part as `reasoning` in
 
 The tensor represents only the reasoning content. Use a chat template that renders `reasoning` (or its legacy alias `reasoning_content`); the server inserts the reasoning delimiters through the template. This uses the existing Hugging Face chat-template rendering path. The same `--enable-prompt-embeds` flag and tensor shape requirements apply.
 
+#### Prior assistant tool calls
+
+With the Python Hugging Face renderer on `/v1/chat/completions`, you can replace selected **string-valued** arguments in prior assistant tool calls with embeddings:
+
+```json
+{
+  "role": "assistant",
+  "tool_calls": [
+    {
+      "id": "call_1",
+      "type": "function",
+      "function": {
+        "name": "write_file",
+        "arguments": {
+          "text": "{\"path\": \"notes.txt\", \"contents\": \"\"}",
+          "prompt_embeds": {"contents": "<base64_encoded_tensor>"}
+        }
+      }
+    }
+  ]
+}
+```
+
+`text` is a JSON object encoded as a string. Set each argument named in `prompt_embeds` to `""` in `text`; do not send the original value. Other arguments are rendered normally. Tool calls without embeddings continue to use the standard JSON string form of `function.arguments`.
+
+Supply embeddings for **only the string interior as rendered by the chat template**. For JSON serialization, embed the escaped string without the surrounding quotes. If the template writes the string directly, embed its raw text. vLLM passes a string placeholder to the template and rejects the request if a placeholder is missing or rendered more than once. The splice preserves the value's location in the rendered call, but does not guarantee the same tokenization at its boundaries as a plaintext render.
+
+The same `--enable-prompt-embeds` flag and tensor requirements apply. Native and Rust renderers and the batch, render, and tokenize endpoints do not support embedded tool arguments. This is a request-only vLLM extension; generated tool calls retain their standard format.
+
 !!! warning
     The vLLM engine may crash if incorrect shape of embeddings is passed.
     Only enable this flag for trusted users!
