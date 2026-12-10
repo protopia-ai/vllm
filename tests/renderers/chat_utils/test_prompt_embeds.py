@@ -716,6 +716,36 @@ def test_parse_chat_messages_rejects_placeholder_in_user_text(content):
         parse_chat_messages(messages, mc, content_format="openai")
 
 
+@pytest.mark.parametrize(
+    "function",
+    [
+        {"name": "f", "arguments": '{"x": "\\u003cprompt_embeds>"}'},
+        {"name": f"f{PROMPT_EMBEDS_PLACEHOLDER_TOKEN}", "arguments": "{}"},
+        {
+            "name": "f",
+            "arguments": {
+                "text": f'{{"x": "", "y": "{PROMPT_EMBEDS_PLACEHOLDER_TOKEN}"}}',
+                "prompt_embeds": {
+                    "x": _encode_tensor(torch.ones((1, _MOCK_HIDDEN_SIZE)))
+                },
+            },
+        },
+    ],
+    ids=["json-escaped-argument", "name", "embedded-call-plain-argument"],
+)
+def test_parse_chat_messages_rejects_placeholder_in_tool_calls(function):
+    """Tool calls reach the template like text, so they get the same guard."""
+    mc = _make_mock_model_config()
+    call = {"id": "call_1", "type": "function", "function": function}
+    with pytest.raises(VLLMValidationError, match=_PLACEHOLDER_ERROR_PATTERN):
+        parse_chat_messages(
+            [{"role": "assistant", "tool_calls": [call]}],
+            mc,
+            content_format="openai",
+            allow_tool_call_argument_embeds=True,
+        )
+
+
 def test_parse_chat_messages_allows_placeholder_in_text_when_feature_disabled():
     # When `enable_prompt_embeds=False` the tokenizer is never mutated, so the
     # literal `<prompt_embeds>` is just ordinary text and must pass through.

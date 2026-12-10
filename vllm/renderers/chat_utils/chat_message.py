@@ -869,6 +869,27 @@ def _postprocess_messages(messages: list[ConversationMessage]) -> None:
                     function["arguments"] = {}
 
 
+def _reject_reserved_placeholder_in_tool_calls(
+    conversation: list[ConversationMessage], model_config: ModelConfig
+) -> None:
+    """Apply the text-part check to decoded tool-call names and arguments."""
+    if not model_config.enable_prompt_embeds:
+        return
+    for message in conversation:
+        if not isinstance(calls := message.get("tool_calls"), list):
+            continue
+        for call in calls:
+            function = call["function"]
+            values = [
+                value
+                for value in function["arguments"].values()
+                if not isinstance(value, ToolCallArgumentMarker)
+            ]
+            _reject_reserved_placeholder_in_text(
+                repr([function.get("name"), values]), model_config
+            )
+
+
 def parse_chat_messages(
     messages: list[ChatCompletionMessageParam],
     model_config: ModelConfig,
@@ -907,6 +928,7 @@ def parse_chat_messages(
         conversation.extend(sub_messages)
 
     _postprocess_messages(conversation)
+    _reject_reserved_placeholder_in_tool_calls(conversation, model_config)
 
     mm_data, mm_uuids = mm_tracker.resolve_items()
 
@@ -951,6 +973,7 @@ async def parse_chat_messages_async(
         conversation.extend(sub_messages)
 
     _postprocess_messages(conversation)
+    _reject_reserved_placeholder_in_tool_calls(conversation, model_config)
 
     mm_data, mm_uuids = await mm_tracker.resolve_items()
 
