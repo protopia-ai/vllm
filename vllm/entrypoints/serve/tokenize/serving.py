@@ -22,7 +22,6 @@ from vllm.entrypoints.serve.tokenize.protocol import (
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
 from vllm.exceptions import VLLMValidationError
 from vllm.inputs import TokensPrompt, tokens_input
-from vllm.renderers.chat_utils.chat_message import reject_tool_call_argument_embeds
 from vllm.renderers.online_renderer import OnlineRenderer
 from vllm.renderers.params import apply_max_tokenize_tokens, resolve_max_tokenize_tokens
 from vllm.tokenizers import TokenizerLike
@@ -70,9 +69,6 @@ class ServingTokenization(BaseServing):
         request_id = f"tokenize-{self._base_request_id(raw_request)}"
 
         lora_request = self._maybe_get_adapters(request)
-
-        if isinstance(request, TokenizeChatRequest):
-            reject_tool_call_argument_embeds(request.messages, "on /tokenize")
 
         if (
             isinstance(request, TokenizeChatRequest)

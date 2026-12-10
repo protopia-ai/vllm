@@ -46,7 +46,6 @@ from vllm.renderers.chat_utils import (
     parse_chat_messages_async,
     validate_chat_template,
 )
-from vllm.renderers.chat_utils.chat_message import ToolCallArgumentMarker
 from vllm.renderers.chat_utils.content_parser import (
     PROMPT_EMBEDS_PLACEHOLDER_ID_PREFIX,
 )
@@ -129,17 +128,15 @@ def _filter_prompt_embeds_by_template(
         f"{PROMPT_EMBEDS_PLACEHOLDER_ID_PREFIX}{index}__"
         for index in range(len(prompt_embeds_tensors))
     ]
-    required_markers: set[str] = set()
-    for message in conversation:
-        for call in message.get("tool_calls") or ():
-            if call.get("type") != "function":
-                continue
-            arguments: object = call["function"]["arguments"]
-            if isinstance(arguments, dict):
-                for value in arguments.values():
-                    if isinstance(value, ToolCallArgumentMarker):
-                        markers[value.embed_index] = value
-                        required_markers.add(value)
+    required_markers = {
+        value
+        for message in conversation
+        if message["role"] == "assistant"
+        for call in message.get("tool_calls") or ()
+        if isinstance(arguments := call["function"]["arguments"], dict)
+        for value in arguments.values()
+        if value in markers
+    }
 
     def normalize_placeholders(value: Any) -> Any:
         if isinstance(value, str):
@@ -1293,7 +1290,7 @@ class HfRenderer(BaseHfRenderer[HfTokenizer]):
             content_format=self._resolve_content_format(params),
             media_io_kwargs=params.media_io_kwargs,
             mm_processor_kwargs=params.mm_processor_kwargs,
-            allow_tool_call_argument_embeds=True,
+            allow_tool_call_argument_embeds=params.allow_tool_call_argument_embeds,
         )
 
         # prompt_embeds tensors are carried by the tracker through mm_data,
@@ -1411,7 +1408,7 @@ class HfRenderer(BaseHfRenderer[HfTokenizer]):
             content_format=self._resolve_content_format(params),
             media_io_kwargs=params.media_io_kwargs,
             mm_processor_kwargs=params.mm_processor_kwargs,
-            allow_tool_call_argument_embeds=True,
+            allow_tool_call_argument_embeds=params.allow_tool_call_argument_embeds,
         )
 
         prompt_embeds_tensors: list[torch.Tensor] | None = None

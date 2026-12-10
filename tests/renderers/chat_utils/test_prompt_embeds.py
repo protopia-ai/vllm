@@ -139,11 +139,8 @@ async def test_argument_embeds_follow_template_order(
                     },
                 ],
             }
-        ],
-        kv_transfer_params={"prompt_token_ids": [1, 2, 3]},
+        ]
     )
-    assert request.kv_transfer_params is not None
-    assert "prompt_token_ids" not in request.kv_transfer_params
     parse = parse_chat_messages_async if is_async else parse_chat_messages
     conversation, mm_data, _ = await _maybe_await(
         parse,
@@ -183,6 +180,36 @@ async def test_argument_embeds_follow_template_order(
             VLLMValidationError, match=f"found {occurrences} occurrences"
         ):
             _filter_prompt_embeds_by_template(conversation, source_tensors, output)
+
+
+def test_argument_embeds_are_chat_completions_only(
+    argument_embeds_config: ModelConfig,
+) -> None:
+    """Other routes fail closed instead of silently accepting the extension."""
+    arguments = {
+        "text": '{"a":""}',
+        "prompt_embeds": {"a": _encode_tensor(torch.ones(1, 1))},
+    }
+    request = ChatCompletionRequest(
+        messages=[
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "example", "arguments": arguments},
+                    }
+                ],
+            }
+        ],
+        kv_transfer_params={"prompt_token_ids": [1, 2, 3]},
+    )
+    assert request.build_chat_params().allow_tool_call_argument_embeds
+    assert request.kv_transfer_params is not None
+    assert "prompt_token_ids" not in request.kv_transfer_params
+    with pytest.raises(VLLMValidationError, match="/v1/chat/completions"):
+        parse_chat_messages(request.messages, argument_embeds_config, "string")
 
 
 _MOCK_HIDDEN_SIZE: Final[int] = 8
@@ -450,6 +477,67 @@ async def test_omitted_reasoning_embed_does_not_shift_content_embed(
         _, prompt = await _maybe_await(render, request.messages, params)
         mask = torch.tensor(prompt["prompt_is_token_ids"])
         assert torch.equal(prompt["prompt_embeds"][~mask], content)
+    finally:
+        renderer.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+async def test_value_ordered_template_keeps_argument_embeds_aligned(
+    tokenizer, is_async
+):
+    """Each embedding stays beside its argument when `prompt_embeds` lists the
+    arguments in a different order than `text` and the template sorts by value."""
+    a_embeds = torch.full((2, _MOCK_HIDDEN_SIZE), 1.0)
+    b_embeds = torch.full((3, _MOCK_HIDDEN_SIZE), 2.0)
+    arguments = {
+        "text": '{"b":"","a":""}',
+        "prompt_embeds": {"a": _encode_tensor(a_embeds), "b": _encode_tensor(b_embeds)},
+    }
+    request = ChatCompletionRequest(
+        messages=[
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "example", "arguments": arguments},
+                    }
+                ],
+            }
+        ]
+    )
+    mc = _make_mock_model_config()
+    mc.renderer_num_workers = 1
+    mc.supports_multimodal_inputs = False
+    mc.hf_config = SimpleNamespace(model_type="gpt2", use_unified_vision_chunk=False)
+    renderer = HfRenderer(
+        SimpleNamespace(
+            model_config=mc,
+            parallel_config=SimpleNamespace(_api_process_rank=0),
+        ),
+        tokenizer,
+    )
+    template = (
+        "{% for k, v in messages[0].tool_calls[0].function.arguments"
+        " | dictsort(by='value') %}{{ k }}{{ v }}{% endfor %}"
+    )
+    try:
+        render = (
+            renderer.render_messages_async if is_async else renderer.render_messages
+        )
+        params = ChatParams(
+            chat_template=template, allow_tool_call_argument_embeds=True
+        )
+        _, prompt = await _maybe_await(render, request.messages, params)
+        mask = prompt["prompt_is_token_ids"]
+        prefix = prompt["prompt_token_ids"][: mask.index(False)]
+        assert tokenizer.decode(prefix).strip() == "b"
+        torch.testing.assert_close(
+            prompt["prompt_embeds"][~torch.tensor(mask)],
+            torch.cat([b_embeds, a_embeds]),
+        )
     finally:
         renderer.shutdown()
 

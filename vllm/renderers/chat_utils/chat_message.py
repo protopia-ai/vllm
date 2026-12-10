@@ -6,7 +6,6 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from functools import partial
 from typing import Any, Final, TypeAlias, Union, cast, get_args, get_origin
-from uuid import uuid4
 
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
@@ -350,7 +349,7 @@ _MEDIA_CONTENT_PART_KEYS = frozenset(MM_PARSER_MAP) - _TEXT_CONTENT_PART_TYPES
 def _get_tool_call_argument_embeds(call: object) -> ToolCallArgumentsWithEmbeds | None:
     if isinstance(call, dict) and isinstance(function := call.get("function"), dict):
         arguments = function.get("arguments")
-        if isinstance(arguments, dict) and arguments.keys() >= {
+        if isinstance(arguments, dict) and arguments.keys() == {
             "text",
             "prompt_embeds",
         }:
@@ -636,12 +635,6 @@ def _strip_claude_code_billing_header(
     return out
 
 
-class ToolCallArgumentMarker(str):
-    """Marks a splice point that the template must render."""
-
-    embed_index: int
-
-
 def _replace_tool_call_argument_embeds(
     calls: list[ChatCompletionMessageToolCallParam],
     tracker: BaseMultiModalItemTracker,
@@ -653,8 +646,8 @@ def _replace_tool_call_argument_embeds(
             continue
         if not allow_embeds or call["type"] != "function":
             raise VLLMValidationError(
-                "Tool call argument embeddings require a function call and the "
-                "Hugging Face renderer.",
+                "Tool call argument embeddings require a function call on "
+                "/v1/chat/completions with the Hugging Face renderer.",
                 parameter="tool_calls",
             )
         try:
@@ -675,18 +668,17 @@ def _replace_tool_call_argument_embeds(
                 parameter="tool_calls",
             )
         parser = tracker.create_parser()
-        for key, data in embeds.items():
+        # Number markers in `text` order, the order templates render them in.
+        for key in [key for key in values if key in embeds]:
+            data = embeds[key]
             if not data:
                 raise VLLMValidationError(
                     _PROMPT_EMBEDS_MISSING_DATA_ERROR, parameter="tool_calls"
                 )
-            index = tracker.get_num_items("prompt_embeds")
-            parser.parse_prompt_embeds(data)
-            marker = ToolCallArgumentMarker(
-                f"{make_prompt_embeds_placeholder(index)}{uuid4().hex}"
+            values[key] = make_prompt_embeds_placeholder(
+                tracker.get_num_items("prompt_embeds")
             )
-            marker.embed_index = index
-            values[key] = marker
+            parser.parse_prompt_embeds(data)
         calls[i] = {**call, "function": {**call["function"], "arguments": values}}
 
 
