@@ -28,6 +28,7 @@ from vllm.renderers.chat_utils.chat_message import (
     _PROMPT_EMBEDS_MISSING_DATA_ERROR,
     _RESERVED_PLACEHOLDER_IN_TEXT_ERROR,
     MM_PARSER_MAP,
+    ToolCallArgumentMarker,
 )
 from vllm.renderers.chat_utils.content_parser import (
     _ENABLE_PROMPT_EMBEDS_ERROR,
@@ -421,6 +422,26 @@ def test_filter_prompt_embeds_rejects_repeated_placeholder():
             [{"role": "assistant", "content": marker}],
             [tensor],
             marker + marker,
+        )
+
+
+def test_filter_prompt_embeds_requires_only_argument_markers():
+    """An embedded argument must render, but plain text equal to its marker is
+    not mistaken for one."""
+    marker = f"{PROMPT_EMBEDS_PLACEHOLDER_ID_PREFIX}0__"
+    tensor = torch.ones((1, _MOCK_HIDDEN_SIZE))
+
+    def conversation(value: str) -> list:
+        call = {"type": "function", "function": {"arguments": {"x": value}}}
+        return [{"role": "assistant", "tool_calls": [call]}]
+
+    with pytest.raises(VLLMValidationError, match="found 0 occurrences"):
+        _filter_prompt_embeds_by_template(
+            conversation(ToolCallArgumentMarker(marker)), [tensor], ""
+        )
+    with pytest.raises(ValueError, match="each placeholder must appear at most once"):
+        _filter_prompt_embeds_by_template(
+            conversation(marker), [tensor], marker + marker
         )
 
 

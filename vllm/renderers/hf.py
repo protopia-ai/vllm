@@ -46,6 +46,7 @@ from vllm.renderers.chat_utils import (
     parse_chat_messages_async,
     validate_chat_template,
 )
+from vllm.renderers.chat_utils.chat_message import ToolCallArgumentMarker
 from vllm.renderers.chat_utils.content_parser import (
     PROMPT_EMBEDS_PLACEHOLDER_ID_PREFIX,
 )
@@ -128,18 +129,12 @@ def _filter_prompt_embeds_by_template(
         f"{PROMPT_EMBEDS_PLACEHOLDER_ID_PREFIX}{index}__"
         for index in range(len(prompt_embeds_tensors))
     ]
-    required_markers = {
-        value
-        for message in conversation
-        if message["role"] == "assistant"
-        for call in message.get("tool_calls") or ()
-        if isinstance(arguments := call["function"]["arguments"], dict)
-        for value in arguments.values()
-        if value in markers
-    }
+    required_markers: set[str] = set()
 
     def normalize_placeholders(value: Any) -> Any:
         if isinstance(value, str):
+            if isinstance(value, ToolCallArgumentMarker):
+                required_markers.add(value)
             for marker in markers:
                 value = value.replace(marker, PROMPT_EMBEDS_PLACEHOLDER_TOKEN)
             return value
@@ -149,6 +144,7 @@ def _filter_prompt_embeds_by_template(
             return {key: normalize_placeholders(item) for key, item in value.items()}
         return value
 
+    normalized_conversation = normalize_placeholders(copy.deepcopy(conversation))
     visible_markers: list[tuple[int, torch.Tensor]] = []
     for marker, tensor in zip(markers, prompt_embeds_tensors, strict=True):
         occurrences = rendered.count(marker)
@@ -168,7 +164,6 @@ def _filter_prompt_embeds_by_template(
     visible_tensors = [
         tensor for _, tensor in sorted(visible_markers, key=lambda item: item[0])
     ]
-    normalized_conversation = normalize_placeholders(copy.deepcopy(conversation))
     return visible_tensors, normalized_conversation
 
 

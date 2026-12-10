@@ -635,6 +635,10 @@ def _strip_claude_code_billing_header(
     return out
 
 
+class ToolCallArgumentMarker(str):
+    """A prompt-embeds placeholder that the template must render once."""
+
+
 def _replace_tool_call_argument_embeds(
     calls: list[ChatCompletionMessageToolCallParam],
     tracker: BaseMultiModalItemTracker,
@@ -675,8 +679,8 @@ def _replace_tool_call_argument_embeds(
                 raise VLLMValidationError(
                     _PROMPT_EMBEDS_MISSING_DATA_ERROR, parameter="tool_calls"
                 )
-            values[key] = make_prompt_embeds_placeholder(
-                tracker.get_num_items("prompt_embeds")
+            values[key] = ToolCallArgumentMarker(
+                make_prompt_embeds_placeholder(tracker.get_num_items("prompt_embeds"))
             )
             parser.parse_prompt_embeds(data)
         calls[i] = {**call, "function": {**call["function"], "arguments": values}}
