@@ -114,7 +114,99 @@ With the Python Hugging Face renderer on `/v1/chat/completions`, you can replace
 
 Supply embeddings for **only the string interior as rendered by the chat template**. For JSON serialization, embed the escaped string without the surrounding quotes. If the template writes the string directly, embed its raw text. vLLM passes a string placeholder to the template and rejects the request if a placeholder is missing or rendered more than once. The splice preserves the value's location in the rendered call, but does not guarantee the same tokenization at its boundaries as a plaintext render.
 
-The same `--enable-prompt-embeds` flag and tensor requirements apply. Native and Rust renderers and the batch, render, and tokenize endpoints do not support embedded tool arguments. This is a request-only vLLM extension; generated tool calls retain their standard format.
+Several arguments of one call can be embedded, alongside arguments of any JSON type that are rendered normally:
+
+```json
+"arguments": {
+  "text": "{\"to\": \"\", \"subject\": \"Q3 numbers\", \"body\": \"\", \"cc\": [\"ops@example.com\"], \"urgent\": true}",
+  "prompt_embeds": {
+    "to": "<base64_encoded_tensor>",
+    "body": "<base64_encoded_tensor>"
+  }
+}
+```
+
+Calls with and without embeddings can be mixed, within one message or across turns, and combined with `prompt_embeds` content parts:
+
+```json
+"tool_calls": [
+  {
+    "id": "call_1",
+    "type": "function",
+    "function": {
+      "name": "lookup_patient",
+      "arguments": {
+        "text": "{\"name\": \"\", \"fields\": [\"allergies\"]}",
+        "prompt_embeds": {"name": "<base64_encoded_tensor>"}
+      }
+    }
+  },
+  {
+    "id": "call_2",
+    "type": "function",
+    "function": {"name": "get_time", "arguments": "{\"tz\": \"UTC\"}"}
+  }
+]
+```
+
+Only top-level arguments can be embedded, and each must be `""` in `text`; a nested key, a non-string slot, or a non-empty value is rejected with a 400. To embed structured data, pass it as a JSON-encoded string argument and embed that string.
+
+The following client embeds the `contents` argument with the model's input embedding layer. Because the chat template in this example serializes arguments as JSON, the embedded text is the JSON-escaped string without its surrounding quotes:
+
+```python
+import io
+import json
+
+import pybase64 as base64
+import torch
+from openai import OpenAI
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+model_name = "Qwen/Qwen3-0.6B"
+tokenizer = AutoTokenizer.from_pretrained(model_name)
+embedding_layer = AutoModelForCausalLM.from_pretrained(model_name).get_input_embeddings()
+
+
+def encode(value: str) -> str:
+    rendered = json.dumps(value, ensure_ascii=False)[1:-1]
+    token_ids = tokenizer(rendered, add_special_tokens=False, return_tensors="pt").input_ids
+    with torch.no_grad():
+        embeds = embedding_layer(token_ids).squeeze(0)
+    buffer = io.BytesIO()
+    torch.save(embeds, buffer)
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY")
+response = client.chat.completions.create(
+    model=model_name,
+    messages=[
+        {"role": "user", "content": "Save my notes."},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": {
+                            "text": json.dumps({"path": "notes.txt", "contents": ""}),
+                            "prompt_embeds": {"contents": encode("my secret notes")},
+                        },
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+        {"role": "user", "content": "What did you save?"},
+    ],
+)
+print(response.choices[0].message.content)
+```
+
+The same `--enable-prompt-embeds` flag and tensor requirements apply. Only `/v1/chat/completions` accepts embedded tool arguments; the batch, render, tokenize, Responses, and pooling endpoints, offline `LLM.chat`, and models served by native or Rust renderers reject them. This is a request-only vLLM extension; generated tool calls retain their standard format.
 
 !!! warning
     The vLLM engine may crash if incorrect shape of embeddings is passed.
