@@ -5,6 +5,7 @@
 
 import asyncio
 import io
+import json
 
 import openai
 import pybase64 as base64
@@ -12,6 +13,7 @@ import pytest
 import pytest_asyncio
 import torch
 from openai import BadRequestError
+from openai.types.chat import ChatCompletion
 from PIL import Image
 from transformers import AutoConfig
 
@@ -376,6 +378,59 @@ async def test_invalid_reasoning_embeds_return_bad_request(client, reasoning):
             messages=[{"role": "assistant", "reasoning": reasoning, "content": ""}],
             extra_body={"chat_template": REASONING_CHAT_TEMPLATE},
         )
+
+
+@pytest.mark.asyncio
+async def test_tool_argument_embeds_match_plaintext(
+    client: openai.AsyncOpenAI,
+    aligned_content_and_embeds_b64: tuple[str, str],
+) -> None:
+    text, encoded = aligned_content_and_embeds_b64
+    template = (
+        "{% for m in messages %}"
+        "{% for call in m.get('tool_calls', []) %}"
+        "{{ '<tool_call>' + call.function.arguments.value + '</tool_call>' }}"
+        "{% endfor %}{{ m.content }}{% endfor %}"
+    )
+
+    async def complete(arguments: str, **extension: dict[str, str]) -> ChatCompletion:
+        return await client.post(
+            "/chat/completions",
+            cast_to=ChatCompletion,
+            body={
+                "model": MODEL_NAME,
+                "temperature": 0.0,
+                "max_tokens": 10,
+                "chat_template": template,
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "type": "function",
+                                "id": "call_1",
+                                "function": {
+                                    "name": "example",
+                                    "arguments": arguments,
+                                    **extension,
+                                },
+                            }
+                        ],
+                    },
+                    {"role": "user", "content": "Continue."},
+                ],
+            },
+        )
+
+    plaintext, embedded = await asyncio.gather(
+        complete(json.dumps({"value": text})),
+        complete('{"value":""}', prompt_embeds={"value": encoded}),
+    )
+    assert embedded.choices[0].message.content
+    assert embedded.choices[0].message.content == plaintext.choices[0].message.content
+    assert embedded.usage and plaintext.usage
+    assert embedded.usage.prompt_tokens == plaintext.usage.prompt_tokens
 
 
 @pytest.mark.asyncio
