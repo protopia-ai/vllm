@@ -115,8 +115,9 @@ async def test_argument_embeds_follow_template_order(
     content = torch.full((1, hidden_size), 1.0)
     first = torch.full((2, hidden_size), 2.0)
     second = torch.full((3, hidden_size), 3.0)
-    arguments = {
-        "text": '{"b":"","a":"","plain":true}',
+    function = {
+        "name": "example",
+        "arguments": '{"b":"","a":"","plain":true}',
         "prompt_embeds": {"b": _encode_tensor(second), "a": _encode_tensor(first)},
     }
     request = ChatCompletionRequest(
@@ -128,7 +129,7 @@ async def test_argument_embeds_follow_template_order(
                     {
                         "id": "call_1",
                         "type": "function",
-                        "function": {"name": "example", "arguments": arguments},
+                        "function": function,
                     },
                     {
                         "id": "call_2",
@@ -156,7 +157,8 @@ async def test_argument_embeds_follow_template_order(
     assert isinstance(calls, list)
     call = calls[0]
     assert call["type"] == "function"
-    assert call["function"]["arguments"] == arguments
+    assert call["function"] == function
+    assert "prompt_embeds" not in conversation[0]["tool_calls"][0]["function"]
     assert mm_data is not None
     template = _compile_jinja_template(
         "{{ messages[0].tool_calls[0].function.arguments | tojson(sort_keys=True) }}"
@@ -187,8 +189,9 @@ def test_argument_embeds_are_chat_completions_only(
     argument_embeds_config: ModelConfig,
 ) -> None:
     """Other routes fail closed instead of silently accepting the extension."""
-    arguments = {
-        "text": '{"a":""}',
+    function = {
+        "name": "example",
+        "arguments": '{"a":""}',
         "prompt_embeds": {"a": _encode_tensor(torch.ones(1, 1))},
     }
     request = ChatCompletionRequest(
@@ -199,7 +202,7 @@ def test_argument_embeds_are_chat_completions_only(
                     {
                         "id": "call_1",
                         "type": "function",
-                        "function": {"name": "example", "arguments": arguments},
+                        "function": function,
                     }
                 ],
             }
@@ -211,6 +214,37 @@ def test_argument_embeds_are_chat_completions_only(
     assert "prompt_token_ids" not in request.kv_transfer_params
     with pytest.raises(VLLMValidationError, match="/v1/chat/completions"):
         parse_chat_messages(request.messages, argument_embeds_config, "string")
+
+
+@pytest.mark.parametrize(
+    "arguments, prompt_embeds",
+    [
+        ('{"a": ""}', None),
+        ('{"a": ""}', {}),
+        ('{"a": ""}', {"b": "x"}),
+        ('{"a": "secret"}', {"a": "x"}),
+        ('{"a": ""}', {"a": 1}),
+        ('["a"]', {"a": "x"}),
+    ],
+    ids=["null", "empty", "unknown-key", "non-empty", "non-string", "non-object"],
+)
+def test_parse_chat_messages_rejects_invalid_argument_embeds(
+    argument_embeds_config: ModelConfig, arguments: str, prompt_embeds: object
+) -> None:
+    """Malformed `function.prompt_embeds` is rejected, never rendered or ignored."""
+    function = {"name": "f", "arguments": arguments, "prompt_embeds": prompt_embeds}
+    with pytest.raises(VLLMValidationError, match="parameter=tool_calls"):
+        parse_chat_messages(
+            [
+                {
+                    "role": "assistant",
+                    "tool_calls": [{"type": "function", "function": function}],
+                }
+            ],
+            argument_embeds_config,
+            "string",
+            allow_tool_call_argument_embeds=True,
+        )
 
 
 _MOCK_HIDDEN_SIZE: Final[int] = 8
@@ -508,11 +542,13 @@ async def test_value_ordered_template_keeps_argument_embeds_aligned(
     tokenizer, is_async
 ):
     """Each embedding stays beside its argument when `prompt_embeds` lists the
-    arguments in a different order than `text` and the template sorts by value."""
+    arguments in a different order than `arguments` and the template sorts by
+    value."""
     a_embeds = torch.full((2, _MOCK_HIDDEN_SIZE), 1.0)
     b_embeds = torch.full((3, _MOCK_HIDDEN_SIZE), 2.0)
-    arguments = {
-        "text": '{"b":"","a":""}',
+    function = {
+        "name": "example",
+        "arguments": '{"b":"","a":""}',
         "prompt_embeds": {"a": _encode_tensor(a_embeds), "b": _encode_tensor(b_embeds)},
     }
     request = ChatCompletionRequest(
@@ -523,7 +559,7 @@ async def test_value_ordered_template_keeps_argument_embeds_aligned(
                     {
                         "id": "call_1",
                         "type": "function",
-                        "function": {"name": "example", "arguments": arguments},
+                        "function": function,
                     }
                 ],
             }
@@ -723,12 +759,8 @@ def test_parse_chat_messages_rejects_placeholder_in_user_text(content):
         {"name": f"f{PROMPT_EMBEDS_PLACEHOLDER_TOKEN}", "arguments": "{}"},
         {
             "name": "f",
-            "arguments": {
-                "text": f'{{"x": "", "y": "{PROMPT_EMBEDS_PLACEHOLDER_TOKEN}"}}',
-                "prompt_embeds": {
-                    "x": _encode_tensor(torch.ones((1, _MOCK_HIDDEN_SIZE)))
-                },
-            },
+            "arguments": f'{{"x": "", "y": "{PROMPT_EMBEDS_PLACEHOLDER_TOKEN}"}}',
+            "prompt_embeds": {"x": _encode_tensor(torch.ones((1, _MOCK_HIDDEN_SIZE)))},
         },
     ],
     ids=["json-escaped-argument", "name", "embedded-call-plain-argument"],

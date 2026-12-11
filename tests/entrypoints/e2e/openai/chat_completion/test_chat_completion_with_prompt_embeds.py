@@ -393,9 +393,7 @@ async def test_tool_argument_embeds_match_plaintext(
         "{% endfor %}{{ m.content }}{% endfor %}"
     )
 
-    async def complete(
-        arguments: str | dict[str, str | dict[str, str]],
-    ) -> ChatCompletion:
+    async def complete(arguments: str, **extension: dict[str, str]) -> ChatCompletion:
         return await client.post(
             "/chat/completions",
             cast_to=ChatCompletion,
@@ -412,7 +410,11 @@ async def test_tool_argument_embeds_match_plaintext(
                             {
                                 "type": "function",
                                 "id": "call_1",
-                                "function": {"name": "example", "arguments": arguments},
+                                "function": {
+                                    "name": "example",
+                                    "arguments": arguments,
+                                    **extension,
+                                },
                             }
                         ],
                     },
@@ -423,7 +425,7 @@ async def test_tool_argument_embeds_match_plaintext(
 
     plaintext, embedded = await asyncio.gather(
         complete(json.dumps({"value": text})),
-        complete({"text": '{"value":""}', "prompt_embeds": {"value": encoded}}),
+        complete('{"value":""}', prompt_embeds={"value": encoded}),
     )
     assert embedded.choices[0].message.content
     assert embedded.choices[0].message.content == plaintext.choices[0].message.content

@@ -56,7 +56,6 @@ from .types import (
     InputAudio,
     MultiModalEmbedsPayload,
     PILImage,
-    ToolCallArgumentsWithEmbeds,
 )
 
 logger = init_logger(__name__)
@@ -346,20 +345,17 @@ _TEXT_CONTENT_PART_TYPES = TEXT_PART_TYPES | {"tool_reference"}
 _MEDIA_CONTENT_PART_KEYS = frozenset(MM_PARSER_MAP) - _TEXT_CONTENT_PART_TYPES
 
 
-def _get_tool_call_argument_embeds(call: object) -> ToolCallArgumentsWithEmbeds | None:
-    if isinstance(call, dict) and isinstance(function := call.get("function"), dict):
-        arguments = function.get("arguments")
-        if isinstance(arguments, dict) and arguments.keys() == {
-            "text",
-            "prompt_embeds",
-        }:
-            return cast(ToolCallArgumentsWithEmbeds, arguments)
-    return None
+def _has_argument_embeds(call: object) -> bool:
+    return (
+        isinstance(call, dict)
+        and isinstance(function := call.get("function"), dict)
+        and "prompt_embeds" in function
+    )
 
 
 def has_tool_call_argument_embeds(messages: Sequence[object]) -> bool:
     return any(
-        _get_tool_call_argument_embeds(call) is not None
+        _has_argument_embeds(call)
         for msg in messages
         if isinstance(msg, dict) and isinstance(calls := msg.get("tool_calls"), list)
         for call in calls
@@ -645,8 +641,7 @@ def _replace_tool_call_argument_embeds(
     allow_embeds: bool,
 ) -> None:
     for i, call in enumerate(calls):
-        arguments = _get_tool_call_argument_embeds(call)
-        if arguments is None:
+        if not _has_argument_embeds(call):
             continue
         if not allow_embeds or call["type"] != "function":
             raise VLLMValidationError(
@@ -654,28 +649,31 @@ def _replace_tool_call_argument_embeds(
                 "/v1/chat/completions with the Hugging Face renderer.",
                 parameter="tool_calls",
             )
+        function = dict(call["function"])
+        embeds = function.pop("prompt_embeds")
         try:
-            values = json.loads(arguments["text"])
-        except json.JSONDecodeError as exc:
+            values = json.loads(function["arguments"])
+        except (json.JSONDecodeError, TypeError) as exc:
             raise VLLMValidationError(
-                "Embedded tool call arguments require a JSON object in `text`.",
+                "Embedded tool call arguments require a JSON object string.",
                 parameter="tool_calls",
             ) from exc
-        embeds = arguments["prompt_embeds"]
         if (
-            not embeds
+            not isinstance(embeds, dict)
+            or not embeds
             or not isinstance(values, dict)
             or any(values.get(key) != "" for key in embeds)
         ):
             raise VLLMValidationError(
-                "Each embedded argument must name an empty string in `text`.",
+                "Each key of `function.prompt_embeds` must name an empty string "
+                "argument.",
                 parameter="tool_calls",
             )
         parser = tracker.create_parser()
-        # Number markers in `text` order, the order templates render them in.
+        # Number markers in argument order, the order templates render them in.
         for key in [key for key in values if key in embeds]:
             data = embeds[key]
-            if not data:
+            if not data or not isinstance(data, str):
                 raise VLLMValidationError(
                     _PROMPT_EMBEDS_MISSING_DATA_ERROR, parameter="tool_calls"
                 )
@@ -683,7 +681,7 @@ def _replace_tool_call_argument_embeds(
                 make_prompt_embeds_placeholder(tracker.get_num_items("prompt_embeds"))
             )
             parser.parse_prompt_embeds(data)
-        calls[i] = {**call, "function": {**call["function"], "arguments": values}}
+        calls[i] = {**call, "function": {**function, "arguments": values}}
 
 
 def parse_chat_message_content(

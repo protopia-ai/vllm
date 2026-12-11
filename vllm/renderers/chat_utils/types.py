@@ -281,33 +281,6 @@ ChatCompletionContentPartParam: TypeAlias = (
 )
 
 
-class ToolCallArgumentsWithEmbeds(TypedDict):
-    text: str
-    prompt_embeds: dict[str, str]
-
-
-class FunctionWithArgumentEmbeds(TypedDict):
-    name: str
-    arguments: ToolCallArgumentsWithEmbeds
-
-
-class ToolCallWithArgumentEmbeds(TypedDict):
-    id: str
-    type: Literal["function"]
-    function: FunctionWithArgumentEmbeds
-
-
-class AssistantMessageWithArgumentEmbeds(TypedDict, total=False):
-    role: Required[Literal["assistant"]]
-    content: str | list[ChatCompletionContentPartParam] | None
-    name: str
-    refusal: str | None
-    reasoning: str | ChatCompletionContentPartPromptEmbedsParam | None
-    tool_calls: Required[
-        list[ChatCompletionMessageToolCallParam | ToolCallWithArgumentEmbeds]
-    ]
-
-
 class CustomChatCompletionMessageParam(TypedDict, total=False):
     """Enables custom roles in the Chat Completion API."""
 
@@ -342,7 +315,6 @@ class CustomChatCompletionMessageParam(TypedDict, total=False):
 
 ChatCompletionMessageParam: TypeAlias = (
     OpenAIChatCompletionMessageParam
-    | AssistantMessageWithArgumentEmbeds
     | CustomChatCompletionMessageParam
     | OpenAIHarmonyMessage
 )
